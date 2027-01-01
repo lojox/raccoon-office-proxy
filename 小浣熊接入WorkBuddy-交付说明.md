@@ -224,4 +224,6 @@ node scripts/verify.mjs
 - 推送方式：本地 `git init` + `git push -u origin master`（`gh` CLI 登录态失效，改用 git 凭据）
 - 纳入仓库的文件（17 个）：`.gitignore`、`README.md`、`raccoon-office-proxy/` 下 14 个技能包文件、`小浣熊接入WorkBuddy-交付说明.md`
 - 未纳入（`.gitignore` 排除）：`_wb_asar/`（103M）、`_wb_chunks/`（86M）、`*.zip`、`config.json`、`logs/`、`state/`、`.workbuddy/`
-- 仓库描述与 topics 尚未设置：`gh api` 报 EOF（token 失效），需 `gh auth login` 后补
+- 仓库描述已设置：「把商汤小浣熊（Raccoon Office / SenseNova）桌面端账号通过本地 OpenAI 兼容反代接入 WorkBuddy 自定义模型，含 wire 复刻、倍率显示与 200109 熔断防护。」
+- topics 已设置：`nodejs`、`openai-proxy`、`raccoon-office`、`sensenova`、`workbuddy`、`xiaohuanxiong`
+- 注：`gh api` 需带 `HTTPS_PROXY=http://127.0.0.1:6666` 才能通（默认代理会 EOF）

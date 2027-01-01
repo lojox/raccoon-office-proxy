@@ -1,0 +1,9 @@
+_wb_asar/
+_wb_chunks/
+*.zip
+.wb_backup_ts.txt
+.workbuddy/
+node_modules/
+logs/
+state/
+config.json

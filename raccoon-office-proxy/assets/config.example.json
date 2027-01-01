@@ -1,0 +1,40 @@
+{
+  "host": "127.0.0.1",
+  "port": 18770,
+  "localKey": "REPLACE_WITH_32_HEX_KEY",
+  "upstream": {
+    "apiBase": "https://xiaohuanxiong.com/api/web/llm/v2",
+    "authFile": "REPLACE_WITH_CURRENT_USER_HOME/.office-raccoon/agent/config/auth.json",
+    "wire": {
+      "userAgent": "AsyncOpenAI/Python 2.8.0",
+      "stainlessLang": "python",
+      "stainlessPackageVersion": "2.8.0",
+      "stainlessOs": "Windows",
+      "stainlessArch": "other:amd64",
+      "stainlessRuntime": "CPython",
+      "stainlessRuntimeVersion": "3.12.13",
+      "stainlessAsync": "async:asyncio",
+      "stainlessRawResponse": "true",
+      "stainlessRetryCount": "0",
+      "stainlessReadTimeout": "1200.0",
+      "title": "Box-Agent",
+      "clientPlatform": "desktop-windows-x64",
+      "clientVersion": "v1.2.6",
+      "clientOsVersion": "10.0.19045",
+      "clientChannel": "official"
+    }
+  },
+  "throttle": {
+    "minIntervalMs": 1200
+  },
+  "restricted": {
+    "cooldownMs": 46800000
+  },
+  "catalog": {
+    "cacheTtlMs": 600000
+  },
+  "excludeModels": [
+    "sn-deepseek-v4-1-flash-1017-p"
+  ],
+  "debugLogBodyKeys": true
+}

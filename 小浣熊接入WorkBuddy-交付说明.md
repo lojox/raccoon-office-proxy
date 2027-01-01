@@ -215,3 +215,13 @@ node scripts/verify.mjs
 | sn-kimi-k3-1-pro-p | 1 | 1 | 正常 |
 
 - 代理重启（pid 11708，计划任务拉起）后 `verify.mjs` 全绿；`raccoon-office-proxy.zip` 重新打包为 39,964 字节（含 `billing` / `credits`）；旧的 `workbuddy反代小浣熊.zip` 已删除。
+
+
+## 十一、GitHub 仓库（2027-01-01 17:00–17:10）
+
+- 仓库：`https://github.com/lojox/raccoon-office-proxy`（Public）
+- 分支：`master`；最新 commit `4b6a468`（Phase 2: 添加 README 项目说明），首 commit `20492fa`（Phase 1: 小浣熊反代接入 WorkBuddy 技能包（v2.0.0））
+- 推送方式：本地 `git init` + `git push -u origin master`（`gh` CLI 登录态失效，改用 git 凭据）
+- 纳入仓库的文件（17 个）：`.gitignore`、`README.md`、`raccoon-office-proxy/` 下 14 个技能包文件、`小浣熊接入WorkBuddy-交付说明.md`
+- 未纳入（`.gitignore` 排除）：`_wb_asar/`（103M）、`_wb_chunks/`（86M）、`*.zip`、`config.json`、`logs/`、`state/`、`.workbuddy/`
+- 仓库描述与 topics 尚未设置：`gh api` 报 EOF（token 失效），需 `gh auth login` 后补

@@ -27,6 +27,11 @@
   "throttle": {
     "minIntervalMs": 1200
   },
+  "timeouts": {
+    "firstByteMs": 120000,
+    "idleMs": 180000,
+    "queueMaxMs": 900000
+  },
   "restricted": {
     "cooldownMs": 46800000
   },

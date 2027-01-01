@@ -556,16 +556,33 @@ let lastDispatchAt = 0
 
 /**
  * 把上游调用排进串行队列，并保证两次调用之间至少间隔 minIntervalMs。
+ * 队列是单并发的：一个 task 不 settle，后面的请求就全部排队不动。
+ * 因此这里给每个 task 套一层兜底看门狗，任何上游异常都不允许把队列永久锁死。
  * @template T
  * @param {() => Promise<T>} task
  * @returns {Promise<T>}
  */
 function enqueueUpstream(task) {
+  const queueMaxMs = CONFIG.timeouts?.queueMaxMs ?? 900_000
   const run = async () => {
     const wait = Math.max(0, lastDispatchAt + CONFIG.throttle.minIntervalMs - Date.now())
     if (wait > 0) await sleep(wait)
     lastDispatchAt = Date.now()
-    return task()
+    const taskPromise = task()
+    taskPromise.catch(() => undefined)
+    let timer
+    const watchdog = new Promise((resolve) => {
+      timer = setTimeout(() => {
+        log('warn', 'upstream task watchdog fired', { maxMs: queueMaxMs })
+        resolve()
+      }, queueMaxMs)
+      timer.unref?.()
+    })
+    try {
+      return await Promise.race([taskPromise, watchdog])
+    } finally {
+      clearTimeout(timer)
+    }
   }
   const result = queueTail.then(run, run)
   queueTail = result.catch(() => undefined)
@@ -798,7 +815,9 @@ async function handleChat(req, res) {
   res.on('close', () => {
     if (!res.writableEnded) {
       clientClosed = true
-      upstreamReq?.destroy()
+      // 必须带 error 参数：不带 error 的 destroy() 不一定触发 'error'，
+      // 曾经导致队列里的 promise 永久悬挂
+      upstreamReq?.destroy(Object.assign(new Error('client closed'), { code: 'CLIENT_CLOSED' }))
     }
   })
 
@@ -806,6 +825,19 @@ async function handleChat(req, res) {
     await enqueueUpstream(
       () =>
         new Promise((resolve) => {
+          // 所有结束路径都必须走到 finish()：队列是单并发的，promise 不 settle 会锁死后续所有请求
+          let settled = false
+          const finish = () => {
+            if (settled) return
+            settled = true
+            resolve()
+          }
+
+          if (clientClosed) return finish()
+
+          const firstByteMs = CONFIG.timeouts?.firstByteMs ?? 120_000
+          const idleMs = CONFIG.timeouts?.idleMs ?? 180_000
+
           upstreamReq = https.request(
             {
               hostname: target.hostname,
@@ -819,10 +851,16 @@ async function handleChat(req, res) {
               const contentType = String(upRes.headers['content-type'] || '')
               const isSse = contentType.includes('text/event-stream')
 
+              // 响应头已到：首包超时作废，改为空闲超时（有数据流动即自动重置）
+              upRes.setTimeout(idleMs, () => {
+                log('warn', 'upstream idle timeout', { model: body.model, ms: idleMs })
+                upRes.destroy(Object.assign(new Error('upstream idle timeout'), { code: 'UPSTREAM_IDLE_TIMEOUT' }))
+              })
+
               if (status >= 200 && status < 300) {
                 if (clientClosed) {
                   upRes.resume()
-                  return resolve()
+                  return finish()
                 }
                 if (body.stream === false) {
                   // 客户端要非流式：把上游 SSE 聚合后一次性返回
@@ -842,9 +880,14 @@ async function handleChat(req, res) {
                       sendOpenAiError(res, 502, `上游响应解析失败：${error.message}`, { type: 'api_error' })
                     }
                     log('info', 'chat completed (aggregated)', { model: body.model, status, ms: Date.now() - startedAt })
-                    resolve()
+                    finish()
                   })
-                  upRes.on('error', () => resolve())
+                  upRes.on('error', () => finish())
+                  upRes.on('aborted', () => {
+                    if (!res.headersSent) sendOpenAiError(res, 502, '上游连接中断（未收到完整响应）。', { type: 'api_error' })
+                    finish()
+                  })
+                  upRes.on('close', () => finish())
                   return
                 }
                 // 流式：原样透传 SSE
@@ -863,8 +906,16 @@ async function handleChat(req, res) {
                   try {
                     res.destroy()
                   } catch {}
+                  finish()
                 })
-                upRes.on('end', () => resolve())
+                upRes.on('aborted', () => {
+                  try {
+                    res.destroy()
+                  } catch {}
+                  finish()
+                })
+                upRes.on('close', () => finish())
+                upRes.on('end', () => finish())
                 return
               }
 
@@ -913,16 +964,20 @@ async function handleChat(req, res) {
                   ms: Date.now() - startedAt,
                   detail: safeErrorDetail(errText),
                 })
-                resolve()
+                finish()
               })
-              upRes.on('error', () => resolve())
+              upRes.on('error', () => finish())
+              upRes.on('aborted', () => {
+                if (!res.headersSent) sendOpenAiError(res, 502, '上游连接中断（未收到完整响应）。', { type: 'api_error' })
+                finish()
+              })
+              upRes.on('close', () => finish())
             },
           )
-          upstreamReq.setTimeout(20_000, () => {
-            // 仅覆盖连接/首包阶段；正式响应建立后清除
-          })
-          upstreamReq.on('socket', (socket) => {
-            socket.setTimeout(0)
+          upstreamReq.setTimeout(firstByteMs, () => {
+            // 连接/首包阶段：超时即销毁，绝不空转
+            log('warn', 'upstream first-byte timeout', { model: body.model, ms: firstByteMs })
+            upstreamReq.destroy(Object.assign(new Error('upstream first-byte timeout'), { code: 'UPSTREAM_FIRST_BYTE_TIMEOUT' }))
           })
           upstreamReq.on('error', (error) => {
             log('error', 'upstream transport error', { model: body.model, error: error.message, ms: Date.now() - startedAt })
@@ -933,8 +988,9 @@ async function handleChat(req, res) {
                 res.destroy()
               } catch {}
             }
-            resolve()
+            finish()
           })
+          upstreamReq.on('close', () => finish())
           upstreamReq.end(payload)
         }),
     )

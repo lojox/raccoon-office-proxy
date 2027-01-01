@@ -227,3 +227,23 @@ node scripts/verify.mjs
 - 仓库描述已设置：「把商汤小浣熊（Raccoon Office / SenseNova）桌面端账号通过本地 OpenAI 兼容反代接入 WorkBuddy 自定义模型，含 wire 复刻、倍率显示与 200109 熔断防护。」
 - topics 已设置：`nodejs`、`openai-proxy`、`raccoon-office`、`sensenova`、`workbuddy`、`xiaohuanxiong`
 - 注：`gh api` 需带 `HTTPS_PROXY=http://127.0.0.1:6666` 才能通（默认代理会 EOF）
+
+
+## 十二、模型卡死修复（2027-01-01 23:40–23:50）
+
+问题：WorkBuddy 一直显示「等待模型响应 / 已处理 15m21s」，但 `/healthz` 全绿、登录态正常、额度没断。
+
+- 根因：本地反代（`127.0.0.1:18770`）的**单并发请求队列被一个永不 settle 的上游请求锁死**。三条叠加：
+  1. `enqueueUpstream` 是串行链，前一个 task 不 settle，后面全部排队不动；
+  2. 流式分支 `upRes.on('error', () => res.destroy())` 只销毁响应、不 `resolve()`，只有 `upRes.on('end')` 才 resolve；
+  3. `upstreamReq.setTimeout(20_000, () => {})` 是空壳回调，紧接着 `socket.setTimeout(0)` 把超时整个关掉。
+- 旁证：`Get-NetTCPConnection` 显示代理只有 `127.0.0.1:18770` 监听 + 一条 WorkBuddy 的 established，**没有任何到上游 443 的出向连接** —— 请求根本没发出去，堵在队列里。
+- 修复（`scripts/server.mjs`，45919 → 48629 字节，备份 `server.mjs.bak`）：
+  - `enqueueUpstream` 给每个 task 套 `Promise.race([task, watchdog])`，`queueMaxMs` 到点强制放行并记 `upstream task watchdog fired`；
+  - `res.on('close')` 的 `destroy()` 带上 error 参数；
+  - `handleChat` 引入幂等 `finish()` 收口，所有出口（`error`/`aborted`/`close`/`end`）都走到它；
+  - 删掉空壳超时，改为 `firstByteMs`（连接/首包）+ `idleMs`（响应头到达后的空闲）真销毁。
+- `config.json` 新增 `timeouts: { firstByteMs: 120000, idleMs: 180000, queueMaxMs: 900000 }`；`assets/config.example.json` 模板同步补上。
+- 立即恢复：`stop.cmd` → `start.cmd`，pid 11708 → 12480（当前 pid 3732）。
+- 验证：沙箱复现超时路径（端口 18779、上游黑洞 `192.0.2.1`、`firstByteMs=3000`）两个请求各自 502、队列不锁死；生产实例 `node --check` exit 0、`verify.mjs` 全绿、日志持续 200。
+- 文档：复盘全文放进 `raccoon-office-proxy/references/model-hang-fix.md`；`SKILL.md` 硬约束新增 8/9/10 三条，排错速查新增「模型卡死」一行。

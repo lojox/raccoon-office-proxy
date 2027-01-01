@@ -138,6 +138,9 @@ curl -H "Authorization: Bearer <localKey>" "http://127.0.0.1:18770/v1/models/inf
 5. **登录态由小浣熊桌面端维护**：`~/.office-raccoon/agent/config/auth.json`（当前仅 access_token，无 refresh_token；过期需在桌面端重新登录，代理每次请求自动重读）。
 6. **200109 命中即熔断**：代理写 `state/restricted.json`（冷却 13 小时），期间快速返回 429 不再打上游。禁止连环重试探测；确认账号恢复后用 `node scripts/verify.mjs --clear-restricted` 清标记。
 7. 上游请求单并发 + 最小间隔 1200ms（`config.json.throttle`）；不要并发压测。
+8. **单并发队列必须有兜底看门狗**：任何上游 task 不 settle 就会锁死整条队列（WorkBuddy 表现为「一直等待模型响应」）。`enqueueUpstream` 已对每个 task 套 `Promise.race([task, watchdog])`，`config.json.timeouts.queueMaxMs`（默认 900000ms）到点强制放行并记 `upstream task watchdog fired`。
+9. **超时必须是真超时**：`firstByteMs`（连接/首包，默认 120000ms）到点销毁请求，`idleMs`（响应头到达后的空闲，默认 180000ms）有数据即重置。绝不能用空回调 `setTimeout(…, () => {})` 或 `socket.setTimeout(0)` 把超时关掉。
+10. **每条出口都要收口**：`res` / `upRes` / `upstreamReq` 的 `error`、`aborted`、`close`、`end` 都要走到幂等的 `finish()`，否则 promise 悬挂。`destroy()` 必须带 error 参数才会触发 `'error'`。
 
 ## 5. 运维硬规矩（2027-01-01 14:45 实测复盘）
 
@@ -169,5 +172,6 @@ powershell -ExecutionPolicy Bypass -File scripts\\uninstall-autostart.ps1
 | WorkBuddy 请求报“网络连接失败” | `curl http://127.0.0.1:18770/healthz`；看 `logs/proxy.log` 最近 `chat request accepted` 的 `bodyKeys` |
 | 想换端口 / 换 Key | 改 `config.json` 的 `port` / `localKey` → 重启代理 → `node scripts/sync-workbuddy-models.mjs` 重写 models.json |
 | 模型目录过期（新模型不出现） | `curl -H "Authorization: Bearer <localKey>" "http://127.0.0.1:18770/v1/models/info?refresh=1"` 或重启代理 |
+| WorkBuddy 一直「等待模型响应 / 已处理 15m」但 `/healthz` 正常 | 单并发队列被悬挂的上游 task 锁死。看 `logs/proxy.log` 是否只有 `chat request accepted` 没有 `finished`；立即 `stop.cmd` → `start.cmd` 恢复，并确认 `server.mjs` 含看门狗补丁（`enqueueUpstream` 的 `Promise.race` + `timeouts`）。详见 `references/model-hang-fix.md` |
 
-详细 wire 见 `references/wire.md`，完整排错与实测证据见 `references/troubleshooting.md` 与 `references/verification.md`。
+详细 wire 见 `references/wire.md`，完整排错与实测证据见 `references/troubleshooting.md` 与 `references/model-hang-fix.md`。

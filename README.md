@@ -60,7 +60,8 @@ raccoon-office-proxy/
 │   └── config.example.json      # 配置模板（localKey / authFile 均为占位符）
 ├── references/
 │   ├── wire.md                  # 上游请求头 / 请求体 / 思考档位映射
-│   └── troubleshooting.md       # 症状 → 处理
+│   ├── troubleshooting.md       # 症状 → 处理
+│   └── model-hang-fix.md        # 模型卡死复盘（单并发队列锁死 → 看门狗补丁）
 └── scripts/
     ├── server.mjs               # 代理本体
     ├── setup.mjs                # 安装器（复制 + 生成配置 + 自启 / 启动）
@@ -145,10 +146,12 @@ powershell -ExecutionPolicy Bypass -File scripts\uninstall-autostart.ps1
 |---|---|
 | 报 429 `code 200109` | 账号级临时限制。停手，等 13 小时自解；`node scripts/verify.mjs --clear-restricted` 清标记 |
 | 报 400 `org_not_found_error` | 个人账号误发了 `X-Org-Code: personal`，检查 `readAuth()` 的归一化逻辑 |
+| WorkBuddy 一直「等待模型响应」但 `/healthz` 正常 | 单并发队列被悬挂 task 锁死。`stop.cmd` → `start.cmd` 恢复；确认 `server.mjs` 含看门狗补丁。详见 `references/model-hang-fix.md` |
 
 ## 文档
 
 - [`raccoon-office-proxy/SKILL.md`](raccoon-office-proxy/SKILL.md) — 技能说明、硬约束、运维规矩
 - [`raccoon-office-proxy/references/wire.md`](raccoon-office-proxy/references/wire.md) — 上游 wire 全量对照
 - [`raccoon-office-proxy/references/troubleshooting.md`](raccoon-office-proxy/references/troubleshooting.md) — 症状 → 处理
+- [`raccoon-office-proxy/references/model-hang-fix.md`](raccoon-office-proxy/references/model-hang-fix.md) — 模型卡死复盘（队列锁死根因、看门狗补丁、验证）
 - [`小浣熊接入WorkBuddy-交付说明.md`](小浣熊接入WorkBuddy-交付说明.md) — 完整交付记录（MODIFIED / DIFF / VERIFICATION / ROLLBACK）

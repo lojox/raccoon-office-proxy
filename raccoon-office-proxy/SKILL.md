@@ -33,7 +33,7 @@ node scripts/setup.mjs --autostart --start
 1. 把 `scripts/` 下的运行文件复制到 `~/.workbuddy/skills/raccoon-office-proxy/scripts/`；
 2. 把 `SKILL.md` 与 `references/` 复制到目标目录；
 3. 目标目录没有 `config.json` 时，用 `assets/config.example.json` 生成，随机填充 `localKey`，`authFile` 指向当前用户主目录；
-4. `--autostart` 注册登录自启计划任务；`--start` 立即启动代理。
+4. `--autostart` 注册登录自启计划任务；`--watchdog` 注册每 2 分钟看门狗任务（进程死了自动拉回）；`--start` 立即启动代理。
 
 本包内**不含** `config.json`、`localKey`、`logs/`、`state/`、登录态，可安全分发。
 
@@ -76,6 +76,8 @@ node scripts/setup.mjs --accounts      # 显示账号(sub)、office_identity、�
 | `scripts/start.cmd` / `scripts/stop.cmd` | 经计划任务启动（`state/server.pid`）/ 按 pid 停止 |
 | `scripts/open-raccoon.cmd` | 确保代理在线 + 打开小浣熊桌面端登录窗口 |
 | `scripts/install-autostart.ps1` / `scripts/uninstall-autostart.ps1` | 注册 / 删除登录自启计划任务 `raccoon-office-proxy` |
+| `scripts/watchdog.ps1` | 进程看门狗：探 `/healthz`，不通则按 pid 杀掉僵死进程并重新拉起计划任务（每 2 分钟一次） |
+| `scripts/install-watchdog.ps1` / `scripts/uninstall-watchdog.ps1` | 注册 / 删除看门狗计划任务 `raccoon-office-proxy-watchdog` |
 | `assets/config.example.json` | 配置模板（`localKey` 为占位符，不含任何真实密钥） |
 | `references/wire.md` | 上游 wire 全量对照（请求头、请求体、思考档位映射） |
 | `references/troubleshooting.md` | 症状 → 处理速查，含实测复盘 |
@@ -93,6 +95,8 @@ node scripts/setup.mjs --accounts      # 显示账号(sub)、office_identity、�
 ```bash
 cd "<安装目录>"
 cmd //c scripts\\start.cmd                 # 后台启动（走计划任务，脱离会话进程组）
+powershell -ExecutionPolicy Bypass -File scripts\\install-watchdog.ps1   # 注册看门狗（每 2 分钟探活，死了自动拉回）
+powershell -ExecutionPolicy Bypass -File scripts\\uninstall-watchdog.ps1 # 移除看门狗
 node scripts/verify.mjs                    # 自检（不打上游）
 node scripts/sync-workbuddy-models.mjs     # 模型目录有变动时同步到 WorkBuddy
 node scripts/verify.mjs --chat --model sn-sensenova-6-9-flash-p   # 单发实测（真实消耗 1 次上游额度）
@@ -141,6 +145,7 @@ curl -H "Authorization: Bearer <localKey>" "http://127.0.0.1:18770/v1/models/inf
 8. **单并发队列必须有兜底看门狗**：任何上游 task 不 settle 就会锁死整条队列（WorkBuddy 表现为「一直等待模型响应」）。`enqueueUpstream` 已对每个 task 套 `Promise.race([task, watchdog])`，`config.json.timeouts.queueMaxMs`（默认 900000ms）到点强制放行并记 `upstream task watchdog fired`。
 9. **超时必须是真超时**：`firstByteMs`（连接/首包，默认 120000ms）到点销毁请求，`idleMs`（响应头到达后的空闲，默认 180000ms）有数据即重置。绝不能用空回调 `setTimeout(…, () => {})` 或 `socket.setTimeout(0)` 把超时关掉。
 10. **每条出口都要收口**：`res` / `upRes` / `upstreamReq` 的 `error`、`aborted`、`close`、`end` 都要走到幂等的 `finish()`，否则 promise 悬挂。`destroy()` 必须带 error 参数才会触发 `'error'`。
+11. **进程死了要有人拉回**：登录自启任务 `raccoon-office-proxy` 只有登录触发、没有失败重启策略，进程被杀后端口会一直是死的。看门狗任务 `raccoon-office-proxy-watchdog` 每 2 分钟探一次 `/healthz`，不通就按 `state/server.pid` 杀掉僵死进程并重新拉起（日志 `logs/watchdog.log`）。看门狗只看「进程活没活」，**不看队列是否卡死**——队列卡死由第 8/9 条的 `queueMaxMs` 兜底。
 
 ## 5. 运维硬规矩（2027-01-01 14:45 实测复盘）
 

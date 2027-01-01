@@ -247,3 +247,15 @@ node scripts/verify.mjs
 - 立即恢复：`stop.cmd` → `start.cmd`，pid 11708 → 12480（当前 pid 3732）。
 - 验证：沙箱复现超时路径（端口 18779、上游黑洞 `192.0.2.1`、`firstByteMs=3000`）两个请求各自 502、队列不锁死；生产实例 `node --check` exit 0、`verify.mjs` 全绿、日志持续 200。
 - 文档：复盘全文放进 `raccoon-office-proxy/references/model-hang-fix.md`；`SKILL.md` 硬约束新增 8/9/10 三条，排错速查新增「模型卡死」一行。
+
+
+## 十三、进程看门狗（2027-01-01 23:50–23:57）
+
+补丁解决了「队列卡死」，但没解决「进程被杀掉就没人管」——登录自启任务 `raccoon-office-proxy` 只有登录触发、没有失败重启策略，进程一死端口就一直是死的。
+
+- 新增 `raccoon-office-proxy/scripts/watchdog.ps1`（纯 ASCII，避免 PS 5.1 按 ANSI 读 `.ps1` 时中文注释吃掉换行）：探 `/healthz`（4 秒超时），通就退出不写日志；不通则写 `logs/watchdog.log` → 任务状态 Running 但端口不通则 `Stop-ScheduledTask` → 按 `state/server.pid` 强杀僵死的 `server.mjs` → `Start-ScheduledTask -TaskName 'raccoon-office-proxy'`（任务不存在则直接 node 兜底）→ 最多等 25 秒确认恢复。
+- 新增 `install-watchdog.ps1` / `uninstall-watchdog.ps1`：注册 / 删除计划任务 `raccoon-office-proxy-watchdog`（`-Once` + 每 2 分钟重复、持续 9999 天、`-WindowStyle Hidden`、`MultipleInstances IgnoreNew`、超时 2 分钟）。
+- `setup.mjs`：`RUNTIME_FILES` 增加三个 watchdog 文件；新增 `--watchdog` 开关（安装时一并注册看门狗）。
+- 文档：`SKILL.md` 文件地图加 watchdog 两行、硬约束新增第 11 条、日常命令加注册/移除命令；`README.md` 特性、安装、目录结构、排错、回滚都补上看门狗；`references/model-hang-fix.md` 已同步为最新全文（含第六节进程看门狗）。
+- 实测：健康时手工跑退出码 0 不写日志；手工 kill 代理后触发看门狗任务，2 秒后 `/healthz` 恢复、新 pid 33912，`logs/watchdog.log` 记下 `healthz DOWN → recovery start` + `recovered: healthz ok`；到点自动触发 `LastRunTime=23:57:57`、`LastTaskResult=0`、`NextRunTime=23:59:59`。
+- 仍未覆盖：看门狗只看「进程活没活」，不看队列是否卡死（队列卡死由 `queueMaxMs` 900 秒兜底）；要更早发现需给 `/healthz` 加队列深度 / 最近一次上游完成时间。

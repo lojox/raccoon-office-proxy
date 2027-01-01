@@ -23,6 +23,7 @@ WorkBuddy → 本地代理 `http://127.0.0.1:18770/v1` → 小浣熊 `https://xi
 - **200109 防护**：命中即写 `state/restricted.json` 熔断 13 小时，期间本地直接返回 429，不轰炸上游
 - **节流**：上游单并发 + 最小间隔 1200ms
 - **倍率显示**：把 `billing_effective_multiplier` 写进 WorkBuddy 的 `credits` 字段，模型选择器显示「消耗速度 · x0.40 倍率」
+- **进程看门狗**：计划任务 `raccoon-office-proxy-watchdog` 每 2 分钟探一次 `/healthz`，代理进程被杀后自动按 pid 清理并重新拉起
 
 ## 安装
 
@@ -30,7 +31,7 @@ WorkBuddy → 本地代理 `http://127.0.0.1:18770/v1` → 小浣熊 `https://xi
 
 ```bash
 cd <解压后的目录>
-node scripts/setup.mjs --autostart --start
+node scripts/setup.mjs --autostart --watchdog --start
 cd ~/.workbuddy/skills/raccoon-office-proxy
 node scripts/sync-workbuddy-models.mjs   # 把模型写进 ~/.workbuddy/models.json
 node scripts/verify.mjs                  # 自检（不打上游）
@@ -49,6 +50,9 @@ node scripts/setup.mjs --accounts          # 看当前登录账号、office_iden
 node scripts/sync-workbuddy-models.mjs     # 模型目录有变动时重写 models.json（先备份）
 cmd /c scripts\start.cmd                   # 经计划任务启动（脱离会话进程组）
 cmd /c scripts\stop.cmd                    # 停止
+powershell -ExecutionPolicy Bypass -File scripts\install-watchdog.ps1     # 注册看门狗（每 2 分钟探活）
+powershell -ExecutionPolicy Bypass -File scripts\uninstall-watchdog.ps1   # 移除看门狗
+powershell Get-ScheduledTaskInfo -TaskName 'raccoon-office-proxy-watchdog'  # 看最近一次探活结果
 ```
 
 ## 目录结构
@@ -69,7 +73,9 @@ raccoon-office-proxy/
     ├── sync-workbuddy-models.mjs
     ├── start.cmd / stop.cmd / open-raccoon.cmd
     ├── install-autostart.ps1 / uninstall-autostart.ps1
-    └── normalize_encoding.py    # 换行 / 编码归一
+    ├── watchdog.ps1                      # 进程看门狗（探活 + 按 pid 清理 + 重新拉起）
+    ├── install-watchdog.ps1 / uninstall-watchdog.ps1
+    └── normalize_encoding.py             # 换行 / 编码归一
 ```
 
 安装后技能根目录会有 `config.json`、`logs/`、`state/`，运行脚本在 `scripts/` 下。
@@ -135,6 +141,7 @@ node -e "const fs=require('fs'),p=process.env.USERPROFILE+'/.workbuddy/models.js
 # 2) 停代理并取消自启
 cmd /c scripts\stop.cmd
 powershell -ExecutionPolicy Bypass -File scripts\uninstall-autostart.ps1
+powershell -ExecutionPolicy Bypass -File scripts\uninstall-watchdog.ps1
 ```
 
 ## 排错
@@ -147,6 +154,7 @@ powershell -ExecutionPolicy Bypass -File scripts\uninstall-autostart.ps1
 | 报 429 `code 200109` | 账号级临时限制。停手，等 13 小时自解；`node scripts/verify.mjs --clear-restricted` 清标记 |
 | 报 400 `org_not_found_error` | 个人账号误发了 `X-Org-Code: personal`，检查 `readAuth()` 的归一化逻辑 |
 | WorkBuddy 一直「等待模型响应」但 `/healthz` 正常 | 单并发队列被悬挂 task 锁死。`stop.cmd` → `start.cmd` 恢复；确认 `server.mjs` 含看门狗补丁。详见 `references/model-hang-fix.md` |
+| 代理进程被杀 / 端口没人监听 | 看门狗任务每 2 分钟探活并自动拉起；`logs/watchdog.log` 有 `healthz DOWN` → `recovered: healthz ok`。手动恢复：`cmd /c scripts\start.cmd` |
 
 ## 文档
 

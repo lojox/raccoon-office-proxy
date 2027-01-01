@@ -148,3 +148,63 @@ stop.cmd && start.cmd
 2. **`destroy()` 不带 error 不会触发 `'error'`**：ClientRequest/IncomingMessage 都是这样。
 3. **空回调的 `setTimeout` 等于没有超时**：`socket.setTimeout(0)` 还会把已有的超时关掉。
 4. **`/healthz` 只看进程和登录态，不看队列状态**：看起来全绿的时候队列可能已经死了。健康检查里可以再加一个「最近一次上游完成时间 / 队列深度」。
+
+---
+
+## 六、进程看门狗（2027-01-01 晚补充）
+
+补丁解决了「队列卡死」，但没解决「进程被杀掉就没人管」——代理计划任务 `raccoon-office-proxy` 只有登录触发、没有失败重启策略，进程一死就一直是死的（`lastResult=3221225786`）。
+
+### 1. 脚本
+
+`~/.workbuddy/skills/raccoon-office-proxy/scripts/watchdog.ps1`
+
+逻辑：
+
+1. `GET http://127.0.0.1:18770/healthz`（4 秒超时），通 → 直接退出，不写日志；
+2. 不通 → 写 `logs/watchdog.log`；
+3. 任务状态是 Running 但端口不通 = 僵死进程 → `Stop-ScheduledTask` 停掉；
+4. `state/server.pid` 指向的 `server.mjs` 进程还活着 → 按 PID 强杀；
+5. `Start-ScheduledTask -TaskName 'raccoon-office-proxy'`（任务不存在则直接 `node scripts\server.mjs` 兜底）；
+6. 最多等 25 秒确认恢复，成功记 `recovered: healthz ok`，失败退出码 1。
+
+> 注意：脚本注释一律写成 ASCII。Windows PowerShell 5.1 按 ANSI 读 `.ps1`，UTF-8 中文注释在 GBK 解码下会把换行吃掉，导致花括号配对错乱、直接解析失败（已踩过）。
+
+### 2. 计划任务
+
+任务名 `raccoon-office-proxy-watchdog`，注册命令：
+
+```powershell
+$psExe  = 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
+$action = New-ScheduledTaskAction -Execute $psExe -Argument '-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "C:\Users\lijiaxing\.workbuddy\skills\raccoon-office-proxy\scripts\watchdog.ps1"' -WorkingDirectory 'C:\Users\lijiaxing\.workbuddy\skills\raccoon-office-proxy'
+$trigger  = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 2) -RepetitionDuration (New-TimeSpan -Days 9999)
+$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 2)
+$principal = New-ScheduledTaskPrincipal -UserId ([System.Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
+Register-ScheduledTask -TaskName 'raccoon-office-proxy-watchdog' -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force
+```
+
+- 触发：`-Once` + 每 2 分钟重复，持续 9999 天（等价于长期有效）
+- 隐藏窗口：`-WindowStyle Hidden`，不会弹黑框
+- 不并发：`MultipleInstances IgnoreNew`
+- 超时：2 分钟（脚本自身最长约 35 秒）
+
+### 3. 验证
+
+| 场景 | 结果 |
+|---|---|
+| 代理健康时手工跑 | 退出码 0，不写日志 |
+| 手工杀进程（kill pid 3732）后触发看门狗任务 | 2 秒后 `healthz` 恢复，新 pid 33912，`watchdog.log` 记下 `healthz DOWN → recovery start` + `recovered: healthz ok` |
+| 到点自动触发 | `LastRunTime=23:51:51`，`LastTaskResult=0`，`NextRunTime=23:53:53` |
+
+### 4. 运维
+
+```powershell
+Get-ScheduledTaskInfo -TaskName 'raccoon-office-proxy-watchdog'   # 看最近一次运行
+Get-Content "$env:USERPROFILE\.workbuddy\skills\raccoon-office-proxy\logs\watchdog.log" -Tail 20
+Stop-ScheduledTask -TaskName 'raccoon-office-proxy-watchdog'     # 临时停用
+Unregister-ScheduledTask -TaskName 'raccoon-office-proxy-watchdog' -Confirm:$false   # 彻底移除
+```
+
+### 5. 仍未覆盖
+
+看门狗只看「进程活没活」，**不看队列是否卡死**。队列卡死属于补丁覆盖的范围（`queueMaxMs` 900 秒后强制放行）；如果以后要更早发现，需要给 `/healthz` 加队列深度 / 最近一次上游完成时间，再看门狗据此判定。

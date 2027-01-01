@@ -4,16 +4,17 @@
  * ---------------------------------------
  * 把技能包安装到指定目录（默认 ~/.workbuddy/skills/raccoon-office-proxy）：
  *   1) 复制 scripts/ 下的全部运行文件（server.mjs / verify.mjs / sync-workbuddy-models.mjs /
- *      start.cmd / stop.cmd / open-raccoon.cmd / install-autostart.ps1 / uninstall-autostart.ps1）
+ *      start.cmd / stop.cmd / open-raccoon.cmd / install-autostart.ps1 / uninstall-autostart.ps1 /
+ *      watchdog.ps1 / install-watchdog.ps1 / uninstall-watchdog.ps1）
  *   2) 目标目录没有 config.json 时，用 assets/config.example.json 生成一份，
  *      随机填充 localKey（32 字节 hex），并把 authFile 指向当前用户主目录；
- *   3) 按需注册登录自启计划任务（--autostart），或直接启动代理（--start）。
+ *   3) 按需注册登录自启计划任务（--autostart）、注册看门狗任务（--watchdog），或直接启动代理（--start）。
  *   4) 支持 --accounts 查看当前登录账号与有效期（用于确认“用的是谁的账号”）。
  *
  * 幂等：重复执行只覆盖脚本文件；已存在的 config.json / logs / state 一律不动。
  *
  * 用法：
- *   node scripts/setup.mjs [--target <dir>] [--autostart] [--start]
+ *   node scripts/setup.mjs [--target <dir>] [--autostart] [--watchdog] [--start]
  *        [--port <n>] [--auth-file <path>] [--models-file <path>]
  *   node scripts/setup.mjs --accounts
  *
@@ -99,6 +100,9 @@ const RUNTIME_FILES = [
   'open-raccoon.cmd',
   'install-autostart.ps1',
   'uninstall-autostart.ps1',
+  'watchdog.ps1',
+  'install-watchdog.ps1',
+  'uninstall-watchdog.ps1',
 ]
 
 /** 判断路径是否已经处于 scripts 子目录布局。 */
@@ -216,6 +220,10 @@ function main() {
     console.log(runPowerShell(path.join(TARGET, 'scripts', 'install-autostart.ps1')))
   }
 
+  if (flag('--watchdog')) {
+    console.log(runPowerShell(path.join(TARGET, 'scripts', 'install-watchdog.ps1')))
+  }
+
   if (flag('--start')) {
     const res = spawnSync('cmd.exe', ['/c', path.join(TARGET, 'scripts', 'start.cmd')], { encoding: 'utf8', timeout: 60_000 })
     if (res.status !== 0) fail(`start.cmd 失败：${(res.stderr || res.stdout || '').trim()}`)
@@ -229,6 +237,7 @@ function main() {
   console.log('  node scripts/verify.mjs                  # 自检（不打上游）')
   console.log('  node scripts/verify.mjs --chat           # 可选：单发实测，消耗 1 次额度')
   console.log('  cmd /c scripts\\start.cmd                 # 启动代理（计划任务，登录自启）')
+  console.log('  powershell -ExecutionPolicy Bypass -File scripts\\install-watchdog.ps1   # 可选：每 2 分钟看门狗')
   console.log('  模型下拉里选「小浣熊 · sn-...」即可使用。')
 }
 
